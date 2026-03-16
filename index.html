@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Galeria aleatória</title>
+<style>
+html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+}
+#gallery {
+    position: relative;
+    width: 100%;
+    height: 100%;
+}
+#gallery img {
+    position: absolute;
+    user-select: none;
+    cursor: pointer;
+    opacity: 1;
+    transition: opacity 0.35s ease, transform 0.45s ease;
+}
+#gallery img.ghost {
+    opacity: 0;
+    pointer-events: none;
+}
+#gallery img.main-active {
+    z-index: 30;
+}
+#gallery img.secondary {
+    z-index: 25;
+}
+#loading-overlay {
+    position: fixed;
+    inset: 0;
+    background: #fff;
+    opacity: 1;
+    z-index: 1000;
+    transition: opacity 0.28s ease;
+    pointer-events: auto;
+}
+#loading-overlay.hidden {
+    opacity: 0;
+    pointer-events: none;
+}
+
+
+</style>
+</head>
+<body>
+<div id="gallery"></div>
+<div id="loading-overlay" aria-hidden="true"></div>
+
+
+<script>
+const gallery = document.getElementById('gallery');
+const loadingOverlay = document.getElementById('loading-overlay');
+const SECONDARY_MARGIN = 20;
+let activeEntry = null;
+let focusOpen = false;
+
+// two separate galleries data
+const galleryData = [
+    {
+        images: [
+            'mustique1.jpg',
+            'mustique2.jpg',
+            'mustique3.jpg',
+            'mustique4.jpg',
+            'mustique5.jpg'
+        ],
+        mainImg: null,
+        otherUrls: [],
+        scatteredImgs: [],
+        scatteredVisible: false,
+        currentMainUrl: null,
+        swapping: false
+    },
+    {
+        images: [
+            'fairly1.jpg',
+            'fairly2.jpg',
+            'fairly3.jpg',
+            'fairly4.jpg',
+            'fairly5.jpg',
+            'fairly6.jpg'
+        ],
+        mainImg: null,
+        otherUrls: [],
+        scatteredImgs: [],
+        scatteredVisible: false,
+        currentMainUrl: null,
+        swapping: false
+    },
+    {
+        images: [
+            'paez1.jpg',
+            'paez2.jpg',
+            'paez3.jpg',
+            'paez4.jpg',
+            'paez5.jpg'
+        ],
+        mainImg: null,
+        otherUrls: [],
+        scatteredImgs: [],
+        scatteredVisible: false,
+        currentMainUrl: null,
+        swapping: false
+    }
+];
+
+function randomInRange(min, max) {
+    return Math.random() * (max - min) + min;
+}
+
+function setLoadingProgress(progress) {
+    if (!loadingOverlay) return;
+    const p = Math.min(Math.max(progress, 0), 1);
+    loadingOverlay.style.opacity = String(1 - p);
+}
+
+function hideLoadingOverlay() {
+    if (!loadingOverlay) return;
+    loadingOverlay.classList.add('hidden');
+    setTimeout(() => {
+        if (loadingOverlay.parentNode) {
+            loadingOverlay.parentNode.removeChild(loadingOverlay);
+        }
+    }, 320);
+}
+
+function preloadImages(urls, options = {}) {
+    const onProgress = options.onProgress;
+    const concurrency = Math.max(1, options.concurrency || 3);
+    const uniqueUrls = [...new Set(urls)];
+    if (uniqueUrls.length === 0) {
+        if (onProgress) onProgress(1);
+        return Promise.resolve();
+    }
+
+    let loaded = 0;
+    if (onProgress) onProgress(0);
+
+    let cursor = 0;
+
+    function loadOne(url) {
+        return new Promise(resolve => {
+            const img = new Image();
+            let finished = false;
+
+            const done = () => {
+                if (finished) return;
+                finished = true;
+                loaded += 1;
+                if (onProgress) onProgress(loaded / uniqueUrls.length);
+                resolve();
+            };
+
+            img.decoding = 'async';
+            img.fetchPriority = 'low';
+            img.onload = done;
+            img.onerror = done;
+            img.src = url;
+            if (img.complete) done();
+        });
+    }
+
+    async function worker() {
+        while (cursor < uniqueUrls.length) {
+            const next = uniqueUrls[cursor++];
+            await loadOne(next);
+        }
+    }
+
+    return Promise.all(Array.from({ length: Math.min(concurrency, uniqueUrls.length) }, () => worker()));
+}
+
+function scheduleBackgroundPreload(urls) {
+    const run = () => preloadImages(urls, { concurrency: 2 });
+    if ('requestIdleCallback' in window) {
+        window.requestIdleCallback(run, { timeout: 1800 });
+    } else {
+        setTimeout(run, 450);
+    }
+}
+
+function bootstrap() {
+    setLoadingProgress(0);
+    let mainsReady = 0;
+    const totalMains = galleryData.length;
+    const backgroundUrls = galleryData.flatMap(entry => entry.otherUrls);
+
+    init(() => {
+        mainsReady += 1;
+        setLoadingProgress(mainsReady / totalMains);
+        if (mainsReady >= totalMains) {
+            hideLoadingOverlay();
+            scheduleBackgroundPreload(backgroundUrls);
+        }
+    });
+}
+
+// mainImg and otherUrls now stored per entry
+
+function init(onMainReady) {
+    // create both main images sequentially, avoiding overlap
+    const placed = [];
+    galleryData.forEach(entry => {
+        const idx = Math.floor(Math.random() * entry.images.length);
+        const img = document.createElement('img');
+        entry.mainImg = img;
+        const mainSize = 250;
+        img.decoding = 'async';
+        img.fetchPriority = 'high';
+        img.style.width = mainSize + 'px';
+        img.style.height = 'auto';
+        img.style.visibility = 'hidden';
+
+        let mainHandled = false;
+        const handleMainReady = () => {
+            if (mainHandled) return;
+            mainHandled = true;
+            positionMain(entry, placed);
+            img.style.visibility = 'visible';
+            if (onMainReady) onMainReady();
+        };
+
+        img.onload = () => {
+            img.onload = null;
+            img.onerror = null;
+            handleMainReady();
+        };
+        img.onerror = () => {
+            img.onload = null;
+            img.onerror = null;
+            handleMainReady();
+        };
+
+        img.src = entry.images[idx];
+        if (img.complete) {
+            img.onload = null;
+            img.onerror = null;
+            handleMainReady();
+        }
+        gallery.appendChild(img);
+        placed.push(img);
+        entry.otherUrls = entry.images.filter((_, i) => i !== idx);
+        entry.currentMainUrl = entry.images[idx];
+
+        // click handler to open/close focused spread for that gallery
+        img.addEventListener('click', (e) => {
+            e.stopPropagation();
+            scatter(entry);
+        });
+    });
+}
+
+function positionMain(entry, otherImgs) {
+    const w = entry.mainImg.width;
+    const h = entry.mainImg.height;
+    const margin = 50;
+    let x, y, tries = 0;
+    do {
+        x = randomInRange(margin, window.innerWidth - w - margin);
+        y = randomInRange(margin, window.innerHeight - h - margin);
+        tries++;
+    } while (otherImgs.some(o => {
+        const rect = o.getBoundingClientRect();
+        const dx = x - rect.left;
+        const dy = y - rect.top;
+        return Math.sqrt(dx*dx+dy*dy) < 260; // keep some distance
+    }) && tries < 50);
+
+    entry.mainImg.style.left = x + 'px';
+    entry.mainImg.style.top = y + 'px';
+}
+
+// these variables now belong to each gallery entry
+
+function clearScattered(entry, callback) {
+    if (entry.scatteredImgs.length === 0) {
+        if (callback) callback();
+        return;
+    }
+    entry.scatteredImgs.forEach(img => {
+        img.style.opacity = '0';
+    });
+    setTimeout(() => {
+        entry.scatteredImgs.forEach(img => {
+            if (img.parentNode) gallery.removeChild(img);
+        });
+        entry.scatteredImgs = [];
+        entry.scatteredVisible = false;
+        if (callback) callback();
+    }, 350);
+}
+
+function getFocusedMainTransform(entry) {
+    const rect = entry.mainImg.getBoundingClientRect();
+    const targetWidth = Math.min(window.innerWidth * 0.5, 620);
+    const scale = targetWidth / rect.width;
+    const cx = window.innerWidth / 2;
+    const cy = window.innerHeight / 2;
+    const currentCx = rect.left + rect.width / 2;
+    const currentCy = rect.top + rect.height / 2;
+
+    return {
+        dx: cx - currentCx,
+        dy: cy - currentCy,
+        scale,
+        cx,
+        cy,
+        mainW: rect.width * scale,
+        mainH: rect.height * scale
+    };
+}
+
+function focusMain(entry) {
+    const t = getFocusedMainTransform(entry);
+    entry.focusTransform = t;
+    entry.mainImg.classList.add('main-active');
+    entry.mainImg.style.transform = `translate(${t.dx}px, ${t.dy}px) scale(${t.scale})`;
+}
+
+function fadeOtherMainImages(active) {
+    galleryData.forEach(item => {
+        if (item !== active && item.mainImg) {
+            item.mainImg.classList.add('ghost');
+        }
+    });
+}
+
+function restoreMainImages() {
+    galleryData.forEach(item => {
+        if (!item.mainImg) return;
+        item.mainImg.classList.remove('ghost', 'main-active');
+        item.mainImg.style.transform = '';
+    });
+}
+
+function clampSecondaryToViewport(img, margin = SECONDARY_MARGIN) {
+    const rect = img.getBoundingClientRect();
+    const w = rect.width;
+    const h = rect.height;
+    if (!w || !h) return;
+
+    const left = parseFloat(img.style.left) || 0;
+    const top = parseFloat(img.style.top) || 0;
+    const maxLeft = Math.max(margin, window.innerWidth - w - margin);
+    const maxTop = Math.max(margin, window.innerHeight - h - margin);
+
+    img.style.left = Math.min(Math.max(left, margin), maxLeft) + 'px';
+    img.style.top = Math.min(Math.max(top, margin), maxTop) + 'px';
+}
+
+function clampSecondaryAfterTransform(img) {
+    const onEnd = (e) => {
+        if (e.propertyName !== 'transform') return;
+        img.removeEventListener('transitionend', onEnd);
+        clampSecondaryToViewport(img);
+    };
+
+    img.addEventListener('transitionend', onEnd);
+    setTimeout(() => {
+        img.removeEventListener('transitionend', onEnd);
+        clampSecondaryToViewport(img);
+    }, 520);
+}
+
+function createScattered(entry) {
+    const t = entry.focusTransform;
+    const n = entry.otherUrls.length;
+    const minDim = Math.min(window.innerWidth, window.innerHeight);
+    const thumbW = Math.max(120, Math.min(minDim * (n > 3 ? 0.18 : 0.2), 210));
+    const thumbH = Math.round(thumbW * 0.68);
+    const thumbHalfDiag = Math.hypot(thumbW, thumbH) / 2;
+    const mainHalfDiag = Math.hypot(t.mainW, t.mainH) / 2;
+    const minRadius = mainHalfDiag + thumbHalfDiag + 24;
+    const maxRadius = Math.max(minRadius + 30, Math.min(window.innerWidth, window.innerHeight) / 2 - thumbHalfDiag - 18);
+    const positions = [];
+
+    entry.otherUrls.forEach(url => {
+        const img = document.createElement('img');
+        img.decoding = 'async';
+        img.src = url;
+        img.dataset.url = url;
+        img.classList.add('secondary');
+        img.style.width = thumbW + 'px';
+        img.style.height = 'auto';
+        img.style.opacity = '0';
+        img.style.transform = 'scale(0.88)';
+
+        img.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const clickedUrl = img.dataset.url;
+            if (!entry.swapping && clickedUrl && clickedUrl !== entry.currentMainUrl) {
+                swapImages(entry, img, clickedUrl);
+            }
+        });
+
+        let x = 0;
+        let y = 0;
+        let attempts = 0;
+        let placed = false;
+
+        while (!placed && attempts < 160) {
+            const angle = randomInRange(0, 2 * Math.PI);
+            const radius = randomInRange(minRadius, maxRadius);
+            x = t.cx + Math.cos(angle) * radius - thumbW / 2;
+            y = t.cy + Math.sin(angle) * radius - thumbH / 2;
+            x = Math.min(Math.max(x, SECONDARY_MARGIN), window.innerWidth - thumbW - SECONDARY_MARGIN);
+            y = Math.min(Math.max(y, SECONDARY_MARGIN), window.innerHeight - thumbH - SECONDARY_MARGIN);
+
+            const centerX = x + thumbW / 2;
+            const centerY = y + thumbH / 2;
+            const distMain = Math.hypot(centerX - t.cx, centerY - t.cy);
+            const safeFromMain = distMain >= (mainHalfDiag + thumbHalfDiag + 16);
+            const safeFromOthers = !positions.some(p => {
+                return Math.hypot(centerX - p.x, centerY - p.y) < (p.r + thumbHalfDiag + 14);
+            });
+
+            if (safeFromMain && safeFromOthers) {
+                placed = true;
+            }
+
+            attempts++;
+        }
+
+        if (!placed) {
+            const angle = randomInRange(0, 2 * Math.PI);
+            const radius = minRadius;
+            x = t.cx + Math.cos(angle) * radius - thumbW / 2;
+            y = t.cy + Math.sin(angle) * radius - thumbH / 2;
+            x = Math.min(Math.max(x, SECONDARY_MARGIN), window.innerWidth - thumbW - SECONDARY_MARGIN);
+            y = Math.min(Math.max(y, SECONDARY_MARGIN), window.innerHeight - thumbH - SECONDARY_MARGIN);
+        }
+
+        img.style.left = x + 'px';
+        img.style.top = y + 'px';
+
+        gallery.appendChild(img);
+        const keepInside = () => clampSecondaryToViewport(img);
+        if (img.complete) {
+            requestAnimationFrame(keepInside);
+        } else {
+            img.addEventListener('load', keepInside, { once: true });
+        }
+
+        requestAnimationFrame(() => {
+            clampSecondaryToViewport(img);
+            img.style.opacity = '1';
+            img.style.transform = 'scale(1)';
+            clampSecondaryAfterTransform(img);
+        });
+
+        positions.push({ x: x + thumbW / 2, y: y + thumbH / 2, r: thumbHalfDiag });
+        entry.scatteredImgs.push(img);
+    });
+
+    entry.scatteredVisible = true;
+}
+
+function swapImages(entry, secImg, secUrl) {
+    entry.swapping = true;
+
+    const t = entry.focusTransform;
+
+    // Use layout position/size directly — avoids any getBoundingClientRect
+    // being skewed by an in-progress CSS scale transition on the secondary.
+    const secLeft = parseFloat(secImg.style.left);
+    const secTop  = parseFloat(secImg.style.top);
+    const secW    = secImg.offsetWidth;
+    const secH    = secImg.offsetHeight;
+    const secCx   = secLeft + secW / 2;
+    const secCy   = secTop  + secH / 2;
+
+    const mainLayoutW = entry.mainImg.offsetWidth; // always 250
+    const previousMainUrl = entry.currentMainUrl;
+
+    // 1. Animate main → secondary's layout position & size
+    entry.mainImg.style.transform =
+        `translate(${t.dx + (secCx - t.cx)}px, ${t.dy + (secCy - t.cy)}px) scale(${secW / mainLayoutW})`;
+
+    // 2. Animate secondary → screen centre at main's focused visual size
+    secImg.style.zIndex = '40';
+    secImg.style.transform =
+        `translate(${t.cx - secCx}px, ${t.cy - secCy}px) scale(${t.mainW / secW})`;
+
+    setTimeout(() => {
+        // update data model
+        entry.currentMainUrl = secUrl;
+        entry.otherUrls = entry.images.filter(u => u !== secUrl);
+
+        // main takes new centered image
+        entry.mainImg.src = secUrl;
+        entry.mainImg.style.transition = 'none';
+        entry.mainImg.style.transform  = `translate(${t.dx}px, ${t.dy}px) scale(${t.scale})`;
+
+        // clicked thumbnail becomes previous main in the same fixed slot
+        secImg.style.transition = 'none';
+        secImg.src = previousMainUrl;
+        secImg.dataset.url = previousMainUrl;
+        secImg.style.left = secLeft + 'px';
+        secImg.style.top = secTop + 'px';
+        secImg.style.width = secW + 'px';
+        secImg.style.height = 'auto';
+        secImg.style.transform = 'scale(1)';
+        secImg.style.opacity = '1';
+        secImg.style.zIndex = '25';
+
+        const keepInsideAfterSwap = () => clampSecondaryToViewport(secImg);
+        if (secImg.complete) {
+            requestAnimationFrame(keepInsideAfterSwap);
+        } else {
+            secImg.addEventListener('load', keepInsideAfterSwap, { once: true });
+        }
+
+        requestAnimationFrame(() => {
+            entry.mainImg.style.transition = '';
+            secImg.style.transition = '';
+            entry.swapping = false;
+        });
+    }, 420);
+}
+
+function openFocus(entry) {
+    focusOpen = true;
+    activeEntry = entry;
+    fadeOtherMainImages(entry);
+    focusMain(entry);
+    createScattered(entry);
+}
+
+function closeFocus(callback) {
+    if (!focusOpen || !activeEntry) {
+        if (callback) callback();
+        return;
+    }
+
+    const entry = activeEntry;
+    clearScattered(entry, () => {
+        restoreMainImages();
+        focusOpen = false;
+        activeEntry = null;
+        if (callback) callback();
+    });
+}
+
+function scatter(entry) {
+    if (entry.swapping) return;
+
+    if (focusOpen && activeEntry === entry) {
+        closeFocus();
+        return;
+    }
+
+    if (focusOpen && activeEntry !== entry) {
+        closeFocus(() => openFocus(entry));
+        return;
+    }
+
+    openFocus(entry);
+}
+
+bootstrap();
+
+window.addEventListener('resize', () => {
+    if (!focusOpen || !activeEntry) return;
+    focusMain(activeEntry);
+    activeEntry.scatteredImgs.forEach(img => clampSecondaryToViewport(img));
+});
+
+gallery.addEventListener('click', (e) => {
+    if (!focusOpen) return;
+    if (activeEntry && activeEntry.swapping) return;
+    if (e.target.tagName !== 'IMG') {
+        closeFocus();
+    }
+});
+
+
+</script>
+</body>
+</html>
